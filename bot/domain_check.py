@@ -8,6 +8,7 @@
 (близько 0,1 %) навіть висока оцінка означає, що більшість позначених доменів буде справжніми.
 Методика: Вітвіцька К. Е., «Назва домену чи головна сторінка…» (2026)."""
 import datetime
+import time
 import os
 import re
 import sys
@@ -90,7 +91,26 @@ def name_part(domain, M):
 
 def online_part(domain, M):
     import level2_collect as L
-    rec = L.collect_one(domain, sources=('dns', 'rdap', 'live'), pause=0)
+    from concurrent.futures import ThreadPoolExecutor
+    ex = ThreadPoolExecutor(3)
+    fd = ex.submit(L.collect_one, domain, sources=('dns',), pause=0)
+    fl = ex.submit(L.live_page, domain)
+    fr = ex.submit(L.get, f'https://rdap.org/domain/{domain}', timeout=(5, 10), tries=1, allow_redirects=True)
+
+    def res(f, t, default):
+        try:
+            return f.result(timeout=t)
+        except Exception:
+            return default
+    rec = res(fd, 20, {'domain': domain, 'dns': {'A_err': 'Timeout'}})
+    t_live = time.time()
+    rec['live'] = res(fl, 40, {'status': None})
+    r = res(fr, max(1, 15 - (time.time() - t_live)), None)
+    try:
+        rec['rdap'] = L.parse_rdap(r.json()) if r is not None and r.status_code == 200 else {'_error': 'no rdap'}
+    except Exception:
+        rec['rdap'] = {'_error': 'bad rdap'}
+    ex.shutdown(wait=False, cancel_futures=True)
     f = L.flatten(rec, snapshot_date=datetime.datetime.now(datetime.timezone.utc).isoformat())
     info, reasons, good = {}, [], []
     age = f.get('domain_age_days')
